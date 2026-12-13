@@ -6,3 +6,8 @@ debootstrap_*.tar.gz
 *.zip
 *~
 a62
+
+build-cache/
+rootfs-*/
+*.img
+tools/out/

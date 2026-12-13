@@ -1,182 +1,220 @@
 #!/bin/bash
-#
-#             UU                                                              
-#         U   UU  UU                                                          
-#         UU  UU  UU                                                          
-#         UU  UU  UU  UU                                                      
-#         UU  UU  UU  UU                                                      
-#         UU  UUU UU  UU                                 Filesystem Builder   
-#                                                                             
-#         UUUUUUUUUUUUUU  DDDDDDDDDD         OOOOOOOO         OOOOOOOOO       
-#    UUU  UUUUUUUUUUUUUU  DDDDDDDDDDDD     OOOOOOOOOOOO     OOOOOOOOOOOOO     
-#     UUU UUUUUUUUUUUUUU  DDDDDDDDDDDDD  OOOOOOOOOOOOOOOO  OOOOOOOOOOOOOOOO   
-#       UUUUUUUUUUUUUUUU  DDDDDDDDDDDDD  OOOOOOOOOOOOOOOO  OOOOOOOOOOOOOOOO   
-#        UUUUUUUUUUUUUU   DDDDDDDDDDDDD  OOOOOOOOOOOOOOOO  OOOOOOOOOOOOOOOO   
-#          UUUUUUUUUUUU   DDDDDDDDDDDD    OOOOOOOOOOOOOO    OOOOOOOOOOOOOO    
-#           UUUUUUUUUU    DDDDDDDDDDD       OOOOOOOOOO        OOOOOOOOOO      
-#
-#   Author: Francesco Montefoschi <francesco.monte@gmail.com>
-#   Author: Ettore Chimenti <ek5.chimenti@gmail.com>
-#   Based on: Igor Pečovnik's work - https://github.com/igorpecovnik/lib
-#   License: GNU GPL version 2
-#
-################################################################################
+# Modern systemd configuration for UDOO Neo HAL OS image.
+
+set -euo pipefail
 
 checkroot
 mountroot
 
 package_installed() {
-	chroot "$ROOTFS/" /bin/bash -c "dpkg -l |grep $1 > /dev/null 2>&1"
-	return $?
+  chroot "$ROOTFS/" dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"
 }
 
-echo -e "${GREENBOLD}Configuring system...${RST}" >&1 >&2
+echo -e "${GREENBOLD}Configuring modern systemd system for ${BOARD} (${FLAVOUR})...${RST}"
 
-# configure console
-echo -e "${GREENBOLD}Configuring console...${RST}" >&1 >&2
-install -m 744 patches/ttymxc0.conf "$ROOTFS/etc/init/ttymxc0.conf"
-install -m 744 patches/ttymxc1.conf "$ROOTFS/etc/init/ttymxc1.conf"
-install -m 744 patches/ttyGS0.conf "$ROOTFS/etc/init/ttyGS0.conf"
-rm -f "$ROOTFS/etc/init/tty3.conf"
-rm -f "$ROOTFS/etc/init/tty4.conf"
-rm -f "$ROOTFS/etc/init/tty5.conf"
-rm -f "$ROOTFS/etc/init/tty6.conf"
+# Default UTF-8 locale (C.UTF-8 is built into glibc, avoids locale warnings in foot/mc/apt/ssh)
+cat > "$ROOTFS/etc/default/locale" << 'EOF'
+LANG=C.UTF-8
+LC_ALL=C.UTF-8
+EOF
+install -d -m 755 "$ROOTFS/etc/profile.d"
+cat > "$ROOTFS/etc/profile.d/locale.sh" << 'EOF'
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+EOF
 
-# disable root login
-sed -i 's/PermitRootLogin without-password/PermitRootLogin no/' "$ROOTFS/etc/ssh/sshd_config"
-echo manual > "$ROOTFS/etc/init/ssh.override"
+# Hostname & /etc/hosts
+echo "$HOSTNAME" > "$ROOTFS/etc/hostname"
+cat > "$ROOTFS/etc/hosts" << EOF
+127.0.0.1	localhost
+127.0.1.1	${HOSTNAME}
+::1		localhost ip6-localhost ip6-loopback
+EOF
 
-# fix selinux
-mkdir -p "$ROOTFS/selinux"
+# Modern /etc/fstab (FAT32 /boot on p1, ext4 / on p2; mainline i.MX6SX usdhc2 = mmcblk1)
+cat > "$ROOTFS/etc/fstab" << 'EOF'
+/dev/mmcblk1p2  /      ext4  defaults,noatime  0  1
+/dev/mmcblk1p1  /boot  vfat  defaults          0  2
+EOF
 
-# remove what's anyway not working
-rm -f "$ROOTFS/etc/init/ureadahead"*
-rm -f "$ROOTFS/etc/init/plymouth"*
+# Users & passwords
+chroot "$ROOTFS/" /bin/bash -c "echo root:${ROOTPWD} | chpasswd"
+if ! chroot "$ROOTFS/" id -u "$USERNAMEPWD" >/dev/null 2>&1; then
+  chroot "$ROOTFS/" useradd -U -m -s /bin/bash -G sudo,dialout,video,render,input,audio,adm,plugdev,netdev "$USERNAMEPWD"
+else
+  chroot "$ROOTFS/" usermod -aG sudo,dialout,video,render,input,audio,adm,plugdev,netdev "$USERNAMEPWD" || true
+fi
+chroot "$ROOTFS/" /bin/bash -c "echo ${USERNAMEPWD}:${USERNAMEPWD} | chpasswd"
 
-if [ "$BOARD" = "udoo-neo" ]; then
-	#enable otg gadget
-	install -m 744 patches/g_multi.sh "$ROOTFS/usr/sbin/g_multi.sh"
-	install -m 744 patches/g_multi.conf "$ROOTFS/etc/init/g_multi.conf"
+# Enable core systemd services (SSH, NetworkManager, Avahi mDNS udooneo.local, serial console, USB OTG, first-boot resize)
+chroot "$ROOTFS/" systemctl enable ssh.service || true
+chroot "$ROOTFS/" systemctl enable NetworkManager.service || true
+chroot "$ROOTFS/" systemctl enable avahi-daemon.service || true
+chroot "$ROOTFS/" systemctl enable serial-getty@ttymxc0.service || true
+chroot "$ROOTFS/" systemctl enable systemd-timesyncd.service || true
+chroot "$ROOTFS/" systemctl disable bluetooth.service networking.service NetworkManager-wait-online.service 2>/dev/null || true
+
+# First-boot SD card rootfs auto-expand
+install -m 644 patches/systemd/udooneo-resize-rootfs.service "$ROOTFS/etc/systemd/system/udooneo-resize-rootfs.service"
+chroot "$ROOTFS/" systemctl enable udooneo-resize-rootfs.service || true
+
+# USB OTG Ethernet gadget (192.168.7.2 on usb0)
+install -d -m 755 "$ROOTFS/etc/NetworkManager/conf.d"
+cat > "$ROOTFS/etc/NetworkManager/conf.d/10-unmanaged-usb0.conf" << 'EOF'
+[keyfile]
+unmanaged-devices=interface-name:usb0
+EOF
+install -m 644 patches/systemd/udooneo-usb-otg.service "$ROOTFS/etc/systemd/system/udooneo-usb-otg.service"
+chroot "$ROOTFS/" systemctl enable udooneo-usb-otg.service || true
+
+# Install battle-tested M4 bare-metal/HAL loader (no m4p_rst 0x1000 lockup)
+install -m 755 patches/udooneo-m4load "$ROOTFS/usr/local/bin/udooneo-m4load"
+cat > "$ROOTFS/usr/bin/udooneo-m4uploader" << 'EOF'
+#!/bin/sh
+exec sudo /usr/local/bin/udooneo-m4load "$@"
+EOF
+chmod 755 "$ROOTFS/usr/bin/udooneo-m4uploader"
+install -d -m 775 "$ROOTFS/var/opt/m4"
+chroot "$ROOTFS/" chown root:dialout /var/opt/m4
+
+# Allow dialout users (udooer / Geany / Code::Blocks) to flash M4 without password prompt
+cat > "$ROOTFS/etc/sudoers.d/udooneo-m4load" << 'EOF'
+%dialout ALL=(root) NOPASSWD: /usr/local/bin/udooneo-m4load
+EOF
+chmod 0440 "$ROOTFS/etc/sudoers.d/udooneo-m4load"
+
+# M4 firmware autostart service
+install -m 644 patches/systemd/udooneo-m4-autostart.service "$ROOTFS/etc/systemd/system/udooneo-m4-autostart.service"
+chroot "$ROOTFS/" systemctl enable udooneo-m4-autostart.service || true
+
+# Build and install lock-free M4 shared-memory serial PTY bridge (/dev/ttyMCC)
+echo -e "${GREENBOLD}Building m4-serial-bridge (/dev/ttyMCC PTY daemon)...${RST}"
+if command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1; then
+  arm-linux-gnueabihf-gcc -O2 -Wall -Wextra patches/m4-serial/m4-serial-bridge.c \
+    -o "$ROOTFS/usr/local/bin/m4-serial-bridge" -lutil
+else
+  cp patches/m4-serial/m4-serial-bridge.c "$ROOTFS/tmp/m4-serial-bridge.c"
+  chroot "$ROOTFS/" gcc -O2 -Wall -Wextra /tmp/m4-serial-bridge.c -o /usr/local/bin/m4-serial-bridge -lutil
+  rm -f "$ROOTFS/tmp/m4-serial-bridge.c"
+fi
+chmod 755 "$ROOTFS/usr/local/bin/m4-serial-bridge"
+install -m 644 patches/systemd/udooneo-m4-serial.service "$ROOTFS/etc/systemd/system/udooneo-m4-serial.service"
+chroot "$ROOTFS/" systemctl enable udooneo-m4-serial.service || true
+
+# Bundle Arduino IDE Serial-over-SHM patch & liblistSerialsj.so /dev/ttyMCC wrapper
+install -d -m 755 "$ROOTFS/opt/udooneo-arduino-shm"
+install -m 644 patches/arduino-shm/m4_shm_serial.h "$ROOTFS/opt/udooneo-arduino-shm/"
+install -m 644 patches/arduino-shm/shm_serial_override.cpp "$ROOTFS/opt/udooneo-arduino-shm/"
+install -m 644 patches/arduino-shm/listserials_wrap.c "$ROOTFS/opt/udooneo-arduino-shm/"
+install -m 755 patches/arduino-shm/install-arduino-shm.sh "$ROOTFS/opt/udooneo-arduino-shm/"
+
+# Install kernel modules compiled by include/build-kernel-uboot.sh
+if [ -d "${KERNEL_OUT:-}/modules/lib/modules" ]; then
+  echo -e "${GREENBOLD}Installing Linux kernel modules...${RST}"
+  cp -a "$KERNEL_OUT/modules/lib/modules" "$ROOTFS/lib/"
 fi
 
-install -m 755 patches/rc.local "$ROOTFS/etc/rc.local"
-install -m 644 patches/fstab "$ROOTFS/etc/fstab"
+# Desktop & on-device IDE configuration
+if package_installed "sway"; then
+  echo -e "${GREENBOLD}Configuring Wayland Sway desktop (GLES 2.0 etnaviv)...${RST}"
+  install -m 755 patches/sway/start-sway "$ROOTFS/usr/local/bin/start-sway"
+  install -m 755 patches/sway/status.sh "$ROOTFS/usr/local/bin/sway-status"
+  install -d -m 755 "$ROOTFS/home/$USERNAMEPWD/.config/sway"
+  install -m 644 patches/sway/config "$ROOTFS/home/$USERNAMEPWD/.config/sway/config"
+  chroot "$ROOTFS/" systemctl enable seatd.service || true
+  if ! grep -q "start-sway" "$ROOTFS/home/$USERNAMEPWD/.profile" 2>/dev/null; then
+    cat >> "$ROOTFS/home/$USERNAMEPWD/.profile" << 'EOF'
 
-# setup users
-echo -e "${GREENBOLD}Setting users...${RST}" >&1 >&2
-chroot "$ROOTFS/" /bin/bash -c "echo root:$ROOTPWD | chpasswd"
+# Auto-start Sway on HDMI tty1 login (drops to bash if Sway exits)
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  /usr/local/bin/start-sway 2>&1 | tee /tmp/sway.log
+fi
+EOF
+  fi
+  install -d -m 755 "$ROOTFS/etc/systemd/system/getty@tty1.service.d"
+  cat > "$ROOTFS/etc/systemd/system/getty@tty1.service.d/autologin.conf" << EOF
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin ${USERNAMEPWD} --noclear %I \$TERM
+EOF
+  chroot "$ROOTFS/" chown -R "${USERNAMEPWD}:${USERNAMEPWD}" "/home/${USERNAMEPWD}/.config" "/home/${USERNAMEPWD}/.profile"
+fi
+
 if package_installed "x11vnc"; then
-	chroot "$ROOTFS/" /bin/bash -c "x11vnc -storepasswd $USERNAMEPWD /etc/x11vnc.pass"
-	chroot "$ROOTFS/" /bin/bash -c "useradd -U -m -G sudo,video,audio,adm,dip,plugdev,fuse,dialout $USERNAMEPWD"
-else
-	chroot "$ROOTFS/" /bin/bash -c "useradd -U -m -G sudo,adm,dip,plugdev,dialout $USERNAMEPWD"
-fi
-chroot "$ROOTFS/" /bin/bash -c "echo $USERNAMEPWD:$USERNAMEPWD | chpasswd"
-chroot "$ROOTFS/" /bin/bash -c "chsh -s /bin/bash $USERNAMEPWD"
-
-if package_installed "xserver-xorg-core"; then
-	echo -e "${GREENBOLD}Configuring desktop...${RST}" >&1 >&2
-	
-	# touchscreen conf
-	install -m 755 -d "$ROOTFS/etc/X11/xorg.conf.d/"
-	install -m 744 patches/90-st1232touchscreen.conf "$ROOTFS/etc/X11/xorg.conf.d/"
-	install -m 744 patches/91-3m_touchscreen.conf "$ROOTFS/etc/X11/xorg.conf.d/"
-
-	#fix autostart https://bugs.launchpad.net/ubuntu/+source/lightdm/+bug/1188131
-	sed -i 's/and plymouth-ready//' "$ROOTFS/etc/init/lightdm.conf"
-	echo manual > "$ROOTFS/etc/init/lightdm.override"
-	mkdir "$ROOTFS/etc/lightdm/lightdm.conf.d"
-	install -m 644 patches/autologin.lightdm "$ROOTFS/etc/lightdm/lightdm.conf.d/10-autologin.conf"
-	install -m 644 patches/x11vnc.conf "$ROOTFS/etc/init/x11vnc.conf"
-	sed -e "s/USERNAMEPWD/$USERNAMEPWD/g" -i "$ROOTFS/etc/lightdm/lightdm.conf.d/10-autologin.conf"
-	install -m 644 patches/autologin.accountservice "$ROOTFS/var/lib/AccountsService/users/$USERNAMEPWD"
-
-	#wallpaper
-	WALLPAPER_OLD="/usr/share/lubuntu/wallpapers/lubuntu-default-wallpaper.png"
-	WALLPAPER_NEW="/usr/share/wallpapers/udoo"
-
-    #check valid wallpaper
-	if [[ -n $WALLPAPER ]] && [[ ! -f "$ROOTFS/$WALLPAPER_NEW/$WALLPAPER.png" ]] 
-    then
-        echo -e "Cannot find wallpaper $WALLPAPER"
-        unset WALLPAPER
-    fi
-	WALLPAPER_NEW+=/${WALLPAPER:-$WALLPAPER_DEF}.png
-	sed -e "s|$WALLPAPER_OLD|$WALLPAPER_NEW|" -i "$ROOTFS/etc/xdg/pcmanfm/lubuntu/pcmanfm.conf"
-
-	#desktop icons
-	install -m 755 -o 1000 -g 1000 -d \
-	  "$ROOTFS/home/$USERNAMEPWD/Desktop"
-
-	install -m 644 -o 1000 \
-    "$ROOTFS/usr/share/applications/lxterminal.desktop" "$ROOTFS/home/$USERNAMEPWD/Desktop/"
-	install -m 644 -o 1000 \
-    "$ROOTFS/usr/share/applications/arduino.desktop" "$ROOTFS/home/$USERNAMEPWD/Desktop/"
-	install -m 644 -o 1000 \
-		"$ROOTFS/usr/share/applications/inputmethods/matchbox-keyboard.desktop" \
-		"$ROOTFS/home/$USERNAMEPWD/Desktop/"
-
-	chroot "$ROOTFS/" /bin/bash -c "update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/bin/chromium-egl 50"
-	chroot "$ROOTFS/" /bin/bash -c "update-alternatives --set  x-www-browser /usr/bin/chromium-egl"
-
-	chroot "$ROOTFS/" /bin/bash -c "chown $USERNAMEPWD:$USERNAMEPWD /home/$USERNAMEPWD/Desktop/*"
-
-	if [ "$HOSTNAME" = "udooneo" ]; then
-		install -m 644 patches/neo-audio/asound.conf "$ROOTFS/etc/asound.conf"
-		install -m 644 patches/neo-audio/asound.state "$ROOTFS/var/lib/alsa/asound.state"
-	fi
+  chroot "$ROOTFS/" x11vnc -storepasswd "$USERNAMEPWD" /etc/x11vnc.pass
+  install -m 644 patches/systemd/udooneo-x11vnc.service "$ROOTFS/etc/systemd/system/udooneo-x11vnc.service"
+  chroot "$ROOTFS/" systemctl enable udooneo-x11vnc.service || true
 fi
 
-echo -e "${GREENBOLD}Installing first boot service...${RST}" >&1 >&2
-install -m 755 patches/firstrun  "$ROOTFS/etc/init.d"
-chroot "$ROOTFS/" /bin/bash -c "update-rc.d firstrun defaults 2>&1 >/dev/null"
-
-# configure MIN / MAX speed for cpufrequtils
-sed -e "s/MIN_SPEED=\"0\"/MIN_SPEED=\"$CPUMIN\"/g" -i "$ROOTFS/etc/init.d/cpufrequtils"
-sed -e "s/MAX_SPEED=\"0\"/MAX_SPEED=\"$CPUMAX\"/g" -i "$ROOTFS/etc/init.d/cpufrequtils"
-
-# configure bash: reverse search and shell completion
-echo -e "${GREENBOLD}Configuring shell...${RST}" >&1 >&2
-sed -e 's/# "\\e\[5~": history\-search\-backward/"\\e[5~": history-search-backward/' -i "$ROOTFS/etc/inputrc"
-sed -e 's/# "\\e\[6~": history\-search\-forward/"\\e[6~": history-search-forward/' -i "$ROOTFS/etc/inputrc"
-sed -e '/#if ! shopt -oq posix/,+6s/#//' -i "$ROOTFS/etc/bash.bashrc"
-echo "alias grep='grep --color=auto'" >> "$ROOTFS/etc/bash.bashrc"
-echo "alias ls='ls --color=auto'" >> "$ROOTFS/etc/bash.bashrc"
-
-# set hostname
-echo $HOSTNAME > "$ROOTFS/etc/hostname"
-
-if [ -n "$RELEASE" ]; then
-cat << ISSUE > "$ROOTFS/etc/issue"
-UDOObuntu v$RELEASE
-
-default username:password is [$USERNAMEPWD:$USERNAMEPWD]
-ISSUE
-else
-cat << ISSUE >> "$ROOTFS/etc/issue" 
-
-default username:password is [$USERNAMEPWD:$USERNAMEPWD]
-ISSUE
+if package_installed "geany"; then
+  install -d -m 755 "$ROOTFS/home/$USERNAMEPWD/.config/geany/filedefs"
+  cat > "$ROOTFS/home/$USERNAMEPWD/.config/geany/filedefs/filetypes.c" << 'EOF'
+[build-menu]
+FT_00_LB=_Compile (M4)
+FT_00_CM=make build
+FT_00_WD=%d
+FT_01_LB=_Build (M4)
+FT_01_CM=make build
+FT_01_WD=%d
+FT_02_LB=_Clean
+FT_02_CM=make clean
+FT_02_WD=%d
+EX_00_LB=_Upload to M4
+EX_00_CM=make upload
+EX_00_WD=%d
+EOF
+  chroot "$ROOTFS/" chown -R "${USERNAMEPWD}:${USERNAMEPWD}" "/home/${USERNAMEPWD}/.config"
 fi
 
-echo -e "${GREENBOLD}Configuring network...${RST}" >&1 >&2
-install -m 644 patches/network-interfaces "$ROOTFS/etc/network/interfaces"
-install -m 644 patches/hosts "$ROOTFS/etc/hosts"
-sed -e "s/THISHOST/$HOSTNAME/g" -i "$ROOTFS/etc/hosts"
-
-cp boards/$BOARD/uEnv.txt $ROOTFS/boot/uEnv.txt
-
-if package_installed "update-manager"; then
-	# remove updates from motd and autostart
-	rm "$ROOTFS/etc/xdg/autostart/update-notifier.desktop"
-	rm "$ROOTFS/etc/update-motd.d/90-updates-available"
-	rm "$ROOTFS/etc/update-motd.d/91-release-upgrade"
-	rm "$ROOTFS/etc/update-motd.d/98-reboot-required"
-	chroot "$ROOTFS/" /bin/bash -c "run-parts /etc/update-motd.d/"
+if package_installed "mc"; then
+  install -d -m 755 "$ROOTFS/usr/share/applications"
+  cat > "$ROOTFS/usr/share/applications/mc-foot.desktop" << 'EOF'
+[Desktop Entry]
+Name=Midnight Commander
+Comment=Dual-pane file manager
+Exec=foot -e mc
+Icon=system-file-manager
+Terminal=false
+Type=Application
+Categories=System;FileManager;
+EOF
 fi
 
-# set documentation link
-install -m 755 patches/10-help-text "$ROOTFS/etc/update-motd.d/10-help-text"
-chroot "$ROOTFS/" /bin/bash -c "run-parts /etc/update-motd.d/"
+# Bake Arduino IDE 1.8.19 (linuxarm) + /dev/ttyMCC port wrapper for desktop/sway flavours
+if [ "$FLAVOUR" = "sway" ] || [ "$FLAVOUR" = "desktop" ]; then
+  ARDUINO_TAR="${CACHE_DIR:-/tmp}/arduino-1.8.19-linuxarm.tar.xz"
+  if [ ! -f "$ARDUINO_TAR" ]; then
+    echo -e "${GREENBOLD}Downloading Arduino IDE 1.8.19 (linuxarm)...${RST}"
+    wget -q -O "$ARDUINO_TAR" "https://downloads.arduino.cc/arduino-1.8.19-linuxarm.tar.xz"
+  fi
+  if [ ! -d "$ROOTFS/opt/arduino-1.8.19" ]; then
+    echo -e "${GREENBOLD}Installing Arduino IDE 1.8.19 into /opt/arduino-1.8.19...${RST}"
+    tar -xf "$ARDUINO_TAR" -C "$ROOTFS/opt/"
+  fi
+  ln -sf /opt/arduino-1.8.19/arduino "$ROOTFS/usr/local/bin/arduino"
+  install -d -m 755 "$ROOTFS/usr/share/applications"
+  cat > "$ROOTFS/usr/share/applications/arduino.desktop" << 'EOF'
+[Desktop Entry]
+Name=Arduino IDE
+Comment=Arduino IDE 1.8.19 (UDOO Neo /dev/ttyMCC)
+Exec=/opt/arduino-1.8.19/arduino %F
+Icon=/opt/arduino-1.8.19/lib/arduino_icon.ico
+Terminal=false
+Type=Application
+Categories=Development;IDE;Electronics;
+EOF
+  LIB_SO="$ROOTFS/opt/arduino-1.8.19/lib/liblistSerialsj.so"
+  if [ -f "$LIB_SO" ] && command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1; then
+    [ -f "${LIB_SO}.orig" ] || cp -a "$LIB_SO" "${LIB_SO}.orig"
+    arm-linux-gnueabihf-gcc -shared -fPIC -O2 -Wall -Wextra patches/arduino-shm/listserials_wrap.c -o "$LIB_SO" -ldl
+  fi
+fi
+
+# Login banner
+cat > "$ROOTFS/etc/issue" << EOF
+UDOO Neo Modern HAL (${DISTRO} armhf, Linux ${KERNEL_BRANCH})
+Default login: ${USERNAMEPWD}:${USERNAMEPWD}  |  mDNS: http://${HOSTNAME}.local
+
+EOF
 
 umountroot

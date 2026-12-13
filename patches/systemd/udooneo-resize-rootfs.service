@@ -1,0 +1,13 @@
+[Unit]
+Description=UDOO Neo First-Boot SD Card Rootfs Auto-Expand
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+ConditionPathExists=!/var/lib/udooneo-rootfs-resized
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo ", +" | sfdisk -N 2 --no-reread --force /dev/mmcblk1 && (partx -u /dev/mmcblk1 || true) && resize2fs /dev/mmcblk1p2 && touch /var/lib/udooneo-rootfs-resized'
+
+[Install]
+WantedBy=multi-user.target

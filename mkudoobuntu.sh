@@ -1,184 +1,145 @@
 #!/bin/bash
-#
-#             UU                                                              
-#         U   UU  UU                                                          
-#         UU  UU  UU                                                          
-#         UU  UU  UU  UU                                                      
-#         UU  UU  UU  UU                                                      
-#         UU  UUU UU  UU                                 Filesystem Builder   
-#                                                                             
-#         UUUUUUUUUUUUUU  DDDDDDDDDD         OOOOOOOO         OOOOOOOOO       
-#    UUU  UUUUUUUUUUUUUU  DDDDDDDDDDDD     OOOOOOOOOOOO     OOOOOOOOOOOOO     
-#     UUU UUUUUUUUUUUUUU  DDDDDDDDDDDDD  OOOOOOOOOOOOOOOO  OOOOOOOOOOOOOOOO   
-#       UUUUUUUUUUUUUUUU  DDDDDDDDDDDDD  OOOOOOOOOOOOOOOO  OOOOOOOOOOOOOOOO   
-#        UUUUUUUUUUUUUU   DDDDDDDDDDDDD  OOOOOOOOOOOOOOOO  OOOOOOOOOOOOOOOO   
-#          UUUUUUUUUUUU   DDDDDDDDDDDD    OOOOOOOOOOOOOO    OOOOOOOOOOOOOO    
-#           UUUUUUUUUU    DDDDDDDDDDD       OOOOOOOOOO        OOOOOOOOOO      
-#
-#   Author: Francesco Montefoschi <francesco.monte@gmail.com>
-#   Author: Ettore Chimenti <ek5.chimenti@gmail.com>
-#   Based on: Igor Pečovnik's work - https://github.com/igorpecovnik/lib
-#   License: GNU GPL version 2
-#
-################################################################################
+# Modern UDOO Neo HAL Filesystem & SD Image Builder
+# Based on UDOOboard/mkudoobuntu, modernized for Debian 12/13 (or Ubuntu 22.04) armhf
+# + mainline U-Boot + Linux 6.12 LTS + native MCIMX6X_M4 HAL development.
 
-# Default wallpaper for lxde
-#
-# Available in udoo-artwork
-# UDOO-blue
-# UDOO-circles
-# UDOO-cli
-# UDOO-fresh
-# UDOO-gray
-# UDOO-green
-# UDOO-pink
-# UDOO-steel
-# UDOO-stellar
+set -euo pipefail
 
-WALLPAPER_DEF=UDOO-fresh
+HOST_PACKAGES=(
+  debootstrap
+  qemu-user-static
+  binfmt-support
+  rsync
+  parted
+  dosfstools
+  e2fsprogs
+  git
+  make
+  bc
+  bison
+  flex
+  kmod
+  cpio
+  xz-utils
+  python3
+  libssl-dev
+  libgnutls28-dev
+  uuid-dev
+  device-tree-compiler
+  u-boot-tools
+  gcc-arm-linux-gnueabihf
+)
 
-HOST_PACKAGES=( debootstrap qemu-user-static apt-cacher-ng rsync )
-
-BASE_PACKAGES=( openssh-server alsa-utils bash-completion policykit-1
-  bluez blueman curl dosfstools fbset iw nano module-init-tools ntp unzip usbutils 
-  vlan wireless-tools wget wpasupplicant unicode-data console-data console-common 
-  pv sysfsutils cpufrequtils ntfs-3g locate command-not-found man-db git i2c-tools 
-  python-pip vim minicom crda manpages systemd-services systemd-shim wireless-regdb 
-  udoo-gpio-export ) 
-
-#UDOO related
-BASE_PACKAGES+=( firmware-imx-9t fsl-alsa-plugins-9t imx-lib-9t imx-udev-fsl-rules 
-  imx-vpu-9t libfslcodec-9t libfslparser-9t libfslvpuwrap-9t hostapd dtweb )
-
-#dev library
-BASE_PACKAGES+=( python-serial librxtx-java )
-
-DESKTOP_PACKAGES=( evince transmission-gtk abiword file-roller libmtp-runtime 
-  scratch eog geany bluefish pavucontrol udoo-artwork xinput-calibrator x11vnc
-  dpkg-dev matchbox-keyboard socat )
-
-#lubuntu
-DESKTOP_PACKAGES+=( lubuntu-core leafpad lxterminal galculator lxtask lxappearance 
-  lxrandr lxshortcut lxinput lubuntu-software-center )
-
-#xorg
-DESKTOP_PACKAGES+=( imx-gpu-viv-9t6-acc-x11 xserver-xorg-core xserver-common
-  xserver-xorg-dev libdrm-dev )
-
-#dev
-DESKTOP_PACKAGES+=( automake )
-
-#gstreamer
-DESKTOP_PACKAGES+=( gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer-imx 
-  gstreamer1.0-plugins-bad gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly 
-  gstreamer1.0-alsa )
-
-#chromium
-DESKTOP_PACKAGES+=( chromium-browser chromium-browser-l10n chromium-chromedriver 
-  chromium-codecs-ffmpeg-extra chromium-egl )
-
-# from install recommends
-DESKTOP_PACKAGES+=( alsa-base accountsservice avahi-daemon bluez-alsa desktop-base 
-  dialog fonts-liberation gnome-bluetooth gnome-menus gnome-screensaver gnome-user-share
-  gvfs-fuse ibus ibus-gtk ibus-gtk3 iptables indicator-applet indicator-application 
-  indicator-bluetooth indicator-datetime indicator-keyboard indicator-messages 
-  indicator-power indicator-session indicator-sound mousetweaks network-manager 
-  network-manager-gnome obconf obexd-client policykit-1-gnome pulseaudio 
-  pulseaudio-module-x11 pulseaudio-utils samba-common samba-common-bin sessioninstaller 
-  session-migration smbclient ssl-cert ubuntu-system-service update-inetd xfonts-scalable 
-  gnome-keyring zenity zenity-common )
-
-UDOOLXDE=${DESKTOP_PACKAGES[*]}
-
-UNWANTED_PACKAGES=( valgrind )
+BASE_PACKAGES=(
+  systemd-sysv
+  sudo
+  openssh-server
+  network-manager
+  wpasupplicant
+  iw
+  wireless-regdb
+  avahi-daemon
+  libnss-mdns
+  bluez
+  alsa-utils
+  bash-completion
+  curl
+  wget
+  nano
+  vim
+  tmux
+  htop
+  usbutils
+  dosfstools
+  unzip
+  ca-certificates
+  locales
+)
 
 usage() {
- echo "To debootstrap a new unnamed image, use:
-    sudo ./mkudoobuntu.sh <board> <flavour>
+  cat << 'EOF'
+Modern UDOO Neo HAL Image Builder (mkudoobuntu modern-hal)
 
-Branded-release images can be generated with:
-    sudo RELEASE=\"2.0 Beta6\" ./mkudoobuntu.sh <board> <flavour>
+Build a fresh bootable SD card image:
+    sudo ./mkudoobuntu.sh udoo-neo <flavour>
 
-To edit a previously debootstrapped rootfs, use:
-    sudo ./mkudoobuntu.sh <board> <operation>
+Flavours:
+    minimal   Headless Debian 12 armhf + mainline 6.12 LTS + SSH + Wi-Fi + Avahi + udooneo-m4load
+    hal       minimal + arm-none-eabi-gcc M4 bare-metal HAL toolchain + gdb-multiarch + cmake
+    sway      hal + native Wayland (GLES 2.0 etnaviv) Sway tiling desktop + foot + wofi + Geany
+    desktop   hal + lightweight X11/Openbox/i3 + etnaviv GPU + Geany + Code::Blocks + x11vnc
 
-<board> can be: udoo-qdl, udoo-neo.
+Optional environment overrides:
+    DISTRO=bookworm|trixie|jammy   (default: bookworm)
+    NEO_VARIANT=basic|extended|full (default: extended)
+    KERNEL_BRANCH=linux-6.12.y     (default: linux-6.12.y)
+    UBOOT_BRANCH=v2025.01          (default: v2025.01)
+    RELEASE="hal-1.0"              (optional output filename tag)
 
-<operation> can be:
-    install       Install a deb in rootfs from repos
-    remove        Remove a deb from rootfs
-    list          List installed pkg in rootfs
-    reimage       Make a new image from a modified rootfs
-    shell         Open an interactive shell in a rootfs
- " 
+Operations on an existing rootfs:
+    sudo ./mkudoobuntu.sh udoo-neo shell
+    sudo ./mkudoobuntu.sh udoo-neo reimage
+    sudo ./mkudoobuntu.sh udoo-neo install <pkg...>
+    sudo ./mkudoobuntu.sh udoo-neo remove <pkg...>
+    sudo ./mkudoobuntu.sh udoo-neo list
+EOF
 }
 
 GREEN="\e[32m"
 RED="\e[31m"
 BOLD="\e[1m"
 RST="\e[0m"
-GREENBOLD=${GREEN}${BOLD}
+GREENBOLD="${GREEN}${BOLD}"
 
 error() {
-  local E_TEXT=$1
-  local E_CODE=$2
-  
-  [[ -z $E_CODE ]] && E_CODE=1
-  [[ -z $E_TEXT ]] || echo -e $E_TEXT >&2
-  exit $E_CODE
+  local E_TEXT="${1:-}"
+  local E_CODE="${2:-1}"
+  [ -n "$E_TEXT" ] && echo -e "$E_TEXT" >&2
+  exit "$E_CODE"
 }
 
 ok() {
-  local OK_TEXT=$1
-  [[ -z $OK_TEXT ]] && OK_TEXT="Success!!"
-  [[ -z $OK_TEXT ]] || echo $OK_TEXT 
+  echo "${1:-Success!!}"
   exit 0
 }
 
 usageerror() {
   usage
-  error "${RED}${BOLD}$1${RST}" "$2"
+  error "${RED}${BOLD}${1}${RST}" "${2:-1}"
 }
 
 checkroot() {
-  if [ $(id -u) -ne 0 ] 
-  then
-    error "You're not root! Try execute: sudo $0"
+  if [ "$(id -u)" -ne 0 ]; then
+    error "You're not root! Run with: sudo $0 $*"
   fi
 }
 
-checkPackage() {
-  declare -a PACKAGES
-  for i in ${HOST_PACKAGES[*]}
-    do
-      dpkg -l "$i" > /dev/null
-      if [[ $? != 0 ]]
-      then
-        echo "Package ${i} is not installed. We need to grab it"
-        PACKAGES+=( "$i" )
-      fi
+check_host_packages() {
+  local missing=()
+  for pkg in "${HOST_PACKAGES[@]}"; do
+    if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+      missing+=( "$pkg" )
+    fi
   done
-  
-  if (( ${#PACKAGES[*]} ))
-  then
+
+  if [ "${#missing[@]}" -gt 0 ]; then
     checkroot
-    apt-get install ${PACKAGES[*]}
+    echo -e "${GREENBOLD}Installing missing host packages: ${missing[*]}${RST}"
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}"
   fi
 }
-checkPackage $HOST_PACKAGES
 
 mountroot() {
-  if [ -z "$ROOTFS" ] && [ "$ROOTFS" = "/"  ]
-  then
-    error "Rootfs variable not defined. Check the recipe"
+  if [ -z "${ROOTFS:-}" ] || [ "$ROOTFS" = "/" ]; then
+    error "ROOTFS variable not defined."
   fi
 
-  for i in proc sys dev dev/pts
-  do 
-    [  -d "$ROOTFS/$i" ] || error "Rootfs not present/not populated ($ROOTFS/$i)"
+  checkroot
+  for i in proc sys dev dev/pts; do
+    [ -d "$ROOTFS/$i" ] || error "Rootfs not present/populated ($ROOTFS/$i)"
     mountpoint -q "$ROOTFS/$i" && umount -lf "$ROOTFS/$i"
   done
-  checkroot
   mount -t proc chproc "$ROOTFS/proc"
   mount -t sysfs chsys "$ROOTFS/sys"
   mount -t devtmpfs chdev "$ROOTFS/dev" || mount --bind /dev "$ROOTFS/dev"
@@ -187,131 +148,92 @@ mountroot() {
 
 umountroot() {
   checkroot
-  for i in proc sys dev/pts dev 
-  do
-    if mountpoint -q "$ROOTFS/$i"
-      then umount -lf "$ROOTFS/$i" || error "Cannot unmount \"$i\"" 
+  for i in dev/pts dev proc sys; do
+    if [ -d "$ROOTFS/$i" ] && mountpoint -q "$ROOTFS/$i"; then
+      umount -lf "$ROOTFS/$i" || error "Cannot unmount \"$i\""
     fi
   done
 }
 
 chrootshell() {
   mountroot
-  chroot $ROOTFS/ /bin/bash
+  chroot "$ROOTFS/" /bin/bash
   umountroot
 }
 
 installdeb() {
-  (( $# )) || error "Specify packages to install"
-  
+  [ "$#" -gt 0 ] || error "Specify packages to install"
   mountroot
-  chroot $ROOTFS/ /bin/bash -c "apt update"
-  
-  for i in $@
-  do
-    chroot $ROOTFS/ /bin/bash -c "apt -y install $i" || error
-  done
-  chroot $ROOTFS/ /bin/bash -c "apt-get clean -y"
+  chroot "$ROOTFS/" /bin/bash -c "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y $* && apt-get clean"
   umountroot
 }
 
 removedeb() {
-  (( $# )) || error "Specify packages to uninstall"
+  [ "$#" -gt 0 ] || error "Specify packages to uninstall"
   mountroot
-  for i in $@ 
-  do
-    chroot $ROOTFS/ /bin/bash -c "dpkg -l $i" || 
-      error "Package \"$i\" not found" 
-  done
-  chroot $ROOTFS/ /bin/bash -c "apt-get remove -y $@"
+  chroot "$ROOTFS/" /bin/bash -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y $*"
   umountroot
 }
 
 listdeb() {
   mountroot
-  (( $# == 0 )) && chroot $ROOTFS/ /bin/bash -c "dpkg -l"
-  for i in $@
-  do
-      chroot $ROOTFS/ /bin/bash -c "dpkg -l $i"
-  done
+  chroot "$ROOTFS/" dpkg -l "$@"
   umountroot
 }
 
-debootstrapfull() {
-  validRecipe=false
-  for flavour in "${FLAVOURS[@]}"; do
-    if [ "$flavour" == "$1" ] ; then
-      validRecipe=true
-    fi
+build_full() {
+  local flavour="$1"
+  local valid=false
+  for f in "${FLAVOURS[@]}"; do
+    [ "$f" = "$flavour" ] && valid=true
   done
+  $valid || usageerror "Invalid flavour: $flavour! Valid flavours for $BOARD: ${FLAVOURS[*]}"
 
-  if ! $validRecipe ; then
-    usageerror "Invalid flavour/argument: $1! Valid flavours for $BOARD are: ${FLAVOURS[*]}."
-  fi
-  FLAVOUR=$1
+  FLAVOUR="$flavour"
+  check_host_packages
 
-  #check if rootfs exist
   if [ -d "$ROOTFS" ]; then
     umountroot
-  
-    #delete old fs
-    echo -n "Deleting old root filesystem $ROOTFS/ in 5 seconds... "
-    sleep 5
-    rm -rf "$ROOTFS" || error
+    echo -n "Deleting old root filesystem $ROOTFS/ in 3 seconds... "
+    sleep 3
+    rm -rf "$ROOTFS"
     echo -e "${GREENBOLD}done!${RST}"
   fi
-  
+
+  source include/build-kernel-uboot.sh
   source include/debootstrap.sh
   source include/configure.sh
   source include/imager.sh
 }
 
 ## START
-
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] ; then
-    usage
-    exit 1
+if [ "$#" -lt 1 ]; then
+  usage
+  exit 1
 fi
-    
-case $1 in
-    *help|*usage) 
-        usage
-        exit 0
-        ;;
-    *)
-        [ -e "boards/$1/board.conf" ] || usageerror "Cannot find \"$1\" board definition."
-        source boards/$1/board.conf
-        BOARD=$1
-        ROOTFS=$1
-        
-        shift
-        #other argument
-        case $1 in
-            install) shift
-                installdeb $@ && ok
-            ;;
-            remove) shift
-                removedeb $@ && ok
-            ;;
-            list) shift
-                listdeb && ok
-            ;;
-            debootstrap)
-                source include/debootstrap.sh
-                ok
-            ;;
-            reimage)
-                source include/imager.sh
-                ok
-            ;;
-            shell)
-                chrootshell && ok
-            ;;
-            *)
-                checkroot
-                debootstrapfull $@
-                ok
-            ;;
-        esac
+
+case "$1" in
+  -h|--help|help|usage)
+    usage
+    exit 0
+    ;;
 esac
 
+[ "$#" -ge 2 ] || usageerror "Missing flavour or operation."
+
+BOARD="$1"
+[ -e "boards/$BOARD/board.conf" ] || usageerror "Cannot find \"$BOARD\" board definition."
+source "boards/$BOARD/board.conf"
+ROOTFS="${ROOTFS:-rootfs-$BOARD}"
+shift
+
+case "$1" in
+  install) shift; installdeb "$@"; ok ;;
+  remove)  shift; removedeb "$@"; ok ;;
+  list)    shift; listdeb "$@"; ok ;;
+  kernel)  checkroot; check_host_packages; source include/build-kernel-uboot.sh; ok ;;
+  debootstrap) checkroot; check_host_packages; FLAVOUR="${2:-hal}"; source include/debootstrap.sh; ok ;;
+  reimage) checkroot; check_host_packages; FLAVOUR="${2:-hal}"; CACHE_DIR="${CACHE_DIR:-$(pwd)/build-cache}"; UBOOT_OUT="$CACHE_DIR/uboot-$BOARD-$UBOOT_BRANCH"; KERNEL_OUT="$CACHE_DIR/kernel-$BOARD-$KERNEL_BRANCH"; source include/configure.sh; source include/imager.sh; ok ;;
+  shell)   chrootshell; ok ;;
+  *)       checkroot; build_full "$1"; ok ;;
+esac

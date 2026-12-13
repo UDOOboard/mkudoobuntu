@@ -1,0 +1,87 @@
+# UDOO Neo Wayland (Sway / GLES 2.0 etnaviv) — dark keyboard-driven config
+set $mod Mod4
+set $term foot
+set $menu bemenu-run -i --fn "JetBrains Mono 11" --tb "#181825" --tf "#89b4fa" --fb "#181825" --ff "#cdd6f4" --nb "#181825" --nf "#a6adc8" --hb "#1e1e2e" --hf "#89b4fa"
+
+# Crisp dark Omarchy-inspired theme
+client.focused          #89b4fa #1e1e2e #cdd6f4 #89b4fa #89b4fa
+client.focused_inactive #45475a #181825 #a6adc8 #45475a #45475a
+client.unfocused        #313244 #181825 #6c7086 #313244 #313244
+client.urgent           #f38ba8 #1e1e2e #f38ba8 #f38ba8 #f38ba8
+
+default_border pixel 2
+default_floating_border pixel 2
+gaps inner 6
+gaps outer 2
+font pango:JetBrains Mono, DejaVu Sans Mono 11
+
+output * bg #11111b solid_color
+output HDMI-A-1 mode 1920x1080@60Hz
+
+# Native Wayland VNC server on port 5900
+exec wayvnc 0.0.0.0 5900
+
+# Keybindings
+bindsym $mod+Return exec $term
+bindsym $mod+d exec $menu
+bindsym $mod+q kill
+bindsym $mod+Shift+c reload
+bindsym $mod+Shift+e exit
+
+# Focus
+bindsym $mod+h focus left
+bindsym $mod+j focus down
+bindsym $mod+k focus up
+bindsym $mod+l focus right
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+
+# Move
+bindsym $mod+Shift+h move left
+bindsym $mod+Shift+j move down
+bindsym $mod+Shift+k move up
+bindsym $mod+Shift+l move right
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
+
+# Workspaces
+bindsym $mod+1 workspace number 1
+bindsym $mod+2 workspace number 2
+bindsym $mod+3 workspace number 3
+bindsym $mod+4 workspace number 4
+bindsym $mod+5 workspace number 5
+bindsym $mod+Shift+1 move container to workspace number 1
+bindsym $mod+Shift+2 move container to workspace number 2
+bindsym $mod+Shift+3 move container to workspace number 3
+bindsym $mod+Shift+4 move container to workspace number 4
+bindsym $mod+Shift+5 move container to workspace number 5
+
+# Layout
+bindsym $mod+b splith
+bindsym $mod+v splitv
+bindsym $mod+f fullscreen
+bindsym $mod+s layout stacking
+bindsym $mod+w layout tabbed
+bindsym $mod+e layout toggle split
+bindsym $mod+Shift+space floating toggle
+floating_modifier $mod normal
+
+# Status bar (ultra-low RAM native swaybar)
+bar {
+    position top
+    status_command /usr/local/bin/sway-status
+    font pango:JetBrains Mono, DejaVu Sans Mono 11
+    colors {
+        statusline #cdd6f4
+        background #181825
+        focused_workspace  #89b4fa #1e1e2e #cdd6f4
+        inactive_workspace #313244 #181825 #6c7086
+        urgent_workspace   #f38ba8 #1e1e2e #f38ba8
+    }
+}
+
+include /etc/sway/config.d/*

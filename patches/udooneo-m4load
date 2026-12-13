@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+UDOO Neo Cortex-M4 Firmware Loader (MCIMX6X_M4 HAL / Bare-Metal & MQX).
+
+Uses SRC_SCR m4c_non_sclr_rst (bit 4, 0x10) without asserting m4p_rst (bit 12,
+0x1000) to avoid locking up the i.MX 6SoloX M4 subsystem on hot-reloads.
+"""
+import mmap
+import os
+import shutil
+import struct
+import sys
+import time
+
+SRC_SCR        = 0x020D8000
+CCM_CCGR3      = 0x020C4074
+TCML_BASE      = 0x007F8000
+M4_DDR_BASE    = 0x84000000
+M4_DDR_MAX     = 0x00080000  # 512 KB
+M4_TRACE_FLAGS = 0xBFF0FFF4
+M4_STOP_WORD   = 0xBFF0FFFC  # byte 3 (0xBFF0FFFF) is M4_STOP_FLAG
+FW_LAST        = "/var/opt/m4/m4last.fw"
+
+
+def rd32(fd, addr):
+    m = mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ, offset=addr & ~0xFFF)
+    v = struct.unpack("<I", m[addr & 0xFFF:(addr & 0xFFF) + 4])[0]
+    m.close()
+    return v
+
+
+def wr32(fd, addr, val):
+    m = mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=addr & ~0xFFF)
+    m[addr & 0xFFF:(addr & 0xFFF) + 4] = struct.pack("<I", val)
+    m.close()
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print("Usage: udooneo-m4load <firmware.bin | -r | --reset>", file=sys.stderr)
+        sys.exit(0 if len(sys.argv) >= 2 else 1)
+
+    fw_path = FW_LAST if sys.argv[1] in ("-r", "--reset") else sys.argv[1]
+    if not os.path.isfile(fw_path):
+        print(f"ERROR: firmware file not found: {fw_path}", file=sys.stderr)
+        sys.exit(1)
+
+    with open(fw_path, "rb") as f:
+        data = f.read()
+
+    if len(data) < 8 or len(data) > M4_DDR_MAX:
+        print(f"ERROR: invalid firmware size: {len(data)} bytes (max {M4_DDR_MAX})", file=sys.stderr)
+        sys.exit(1)
+
+    sp, rst = struct.unpack("<II", data[:8])
+    fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+    try:
+        # 1. Cooperative stop if M4 is currently running
+        tf = rd32(fd, M4_TRACE_FLAGS)
+        if tf != 0 and tf != 0x800:
+            print(f"UDOO Neo - M4 running (flags=0x{tf:08x}), requesting cooperative stop...")
+            wr32(fd, M4_TRACE_FLAGS, 0)
+            wr32(fd, M4_STOP_WORD, 0xAA000000)
+            for _ in range(30):
+                time.sleep(0.1)
+                tf = rd32(fd, M4_TRACE_FLAGS)
+                if tf == 0x800:
+                    print("UDOO Neo - M4 exited cleanly (0x00000800)")
+                    wr32(fd, M4_STOP_WORD, 0)
+                    time.sleep(0.5)
+                    break
+            else:
+                print(f"UDOO Neo - Cooperative stop timeout (flags=0x{tf:08x}), forcing core reset")
+                wr32(fd, M4_STOP_WORD, 0)
+
+        # 2. Ensure M4 clock is enabled in CCM_CCGR3 (CG1 = bits [3:2] = 0xC) FIRST
+        wr32(fd, CCM_CCGR3, rd32(fd, CCM_CCGR3) | 0xC)
+
+        # 3. Enable M4 platform (m4_enable = 0x400000) while holding M4 core in reset
+        #    (m4c_non_sclr_rst = 0x10) -- MUST set m4_enable before touching TCML 0x007F8000,
+        #    otherwise i.MX6SX deadlocks the AXI bus when mainline U-Boot leaves M4 disabled.
+        #    Never assert m4p_rst (0x1000).
+        wr32(fd, SRC_SCR, rd32(fd, SRC_SCR) | 0x400010)
+        time.sleep(0.05)
+
+        # 4. Clear shared trace & stop flags
+        wr32(fd, M4_TRACE_FLAGS, 0)
+        wr32(fd, M4_STOP_WORD, 0)
+
+        # 5. Copy firmware to M4 DDR (0x84000000) and [SP, RST] to TCML (0x007F8000)
+        print(f"UDOO Neo - Uploading {fw_path} ({len(data)} bytes, SP=0x{sp:08x}, RST=0x{rst:08x})...")
+        m = mmap.mmap(fd, M4_DDR_MAX, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=M4_DDR_BASE)
+        m[0:len(data)] = data
+        m.close()
+
+        m = mmap.mmap(fd, 16, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=TCML_BASE)
+        m[0:8] = struct.pack("<II", sp, rst)
+        m.close()
+
+        # 6. Release M4 core reset & enable M4 (retry once if waking from WFI)
+        for attempt in range(2):
+            wr32(fd, SRC_SCR, (rd32(fd, SRC_SCR) & ~0x10) | 0x400000)
+            for _ in range(15):
+                time.sleep(0.1)
+                tf = rd32(fd, M4_TRACE_FLAGS)
+                if (tf & 0x1C0) == 0x1C0:
+                    print(f"UDOO Neo - M4 firmware is running! (flags=0x{tf:08x})")
+                    os.makedirs(os.path.dirname(FW_LAST), exist_ok=True)
+                    if os.path.abspath(fw_path) != os.path.abspath(FW_LAST):
+                        try:
+                            shutil.copyfile(fw_path, FW_LAST)
+                        except OSError:
+                            pass
+                    return
+            if attempt == 0:
+                wr32(fd, SRC_SCR, rd32(fd, SRC_SCR) | 0x10)
+                time.sleep(0.05)
+
+        print(f"UDOO Neo - WARNING: M4 started without trace flags (flags=0x{tf:08x})")
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    main()

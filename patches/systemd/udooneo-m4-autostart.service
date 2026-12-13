@@ -1,0 +1,11 @@
+[Unit]
+Description=UDOO Neo Cortex-M4 Firmware Autostart
+After=local-fs.target
+ConditionPathExists=/var/opt/m4/m4last.fw
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/udooneo-m4load /var/opt/m4/m4last.fw
+
+[Install]
+WantedBy=multi-user.target
