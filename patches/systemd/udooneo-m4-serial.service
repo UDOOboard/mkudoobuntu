@@ -1,0 +1,12 @@
+[Unit]
+Description=UDOO Neo M4 Shared-Memory Serial Bridge (/dev/ttyMCC)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/m4-serial-bridge /dev/ttyMCC
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

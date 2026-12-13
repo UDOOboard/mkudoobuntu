@@ -1,0 +1,18 @@
+#!/bin/sh
+export WLR_NO_HARDWARE_CURSORS=1
+export WLR_DRM_NO_MODIFIERS=1
+export WLR_DRM_DEVICES=/dev/dri/card1
+export WLR_RENDERER=${WLR_RENDERER:-pixman}
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=sway
+export GDK_BACKEND=wayland,x11
+export _JAVA_AWT_WM_NONREPARENTING=1
+
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
+  mkdir -p "$XDG_RUNTIME_DIR"
+  chmod 0700 "$XDG_RUNTIME_DIR"
+fi
+
+exec sway -d "$@" 2>/tmp/sway.log

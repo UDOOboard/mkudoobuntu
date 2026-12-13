@@ -1,0 +1,12 @@
+[Unit]
+Description=UDOO Neo USB OTG Ethernet Gadget (usb0 -> 192.168.7.2)
+After=local-fs.target systemd-modules-load.service
+Before=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'modprobe g_ether dev_addr=02:00:00:11:22:33 host_addr=02:00:00:11:22:34 || true; sleep 1; ip link set usb0 up 2>/dev/null || true; ip addr replace 192.168.7.2/24 dev usb0 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target
